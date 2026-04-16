@@ -10,6 +10,8 @@ from typing import Dict, List, Tuple, Any, Optional
 from pathlib import Path
 import psutil
 
+from src.env_secrets import resolve_hf_token, resolve_wandb_key
+
 logger = logging.getLogger(__name__)
 
 
@@ -312,18 +314,20 @@ class PreflightValidator:
             ]
 
             is_gated = any(gated in model_path for gated in gated_models)
+            hf_token = resolve_hf_token(config.hf_token)
 
-            if is_gated and not config.hf_token:
+            if is_gated and not hf_token:
                 self.errors.append(
                     f"Model '{model_path}' is gated and requires a HuggingFace token. "
-                    "Please provide hf_token in the configuration or set HF_TOKEN environment variable."
+                    "Please provide hf_token in the configuration, set HF_TOKEN in .env, "
+                    "or set it as an environment variable."
                 )
 
             return {
                 "model": model_path,
                 "is_local": False,
                 "is_gated": is_gated,
-                "has_token": bool(config.hf_token or os.getenv("HF_TOKEN"))
+                "has_token": bool(hf_token)
             }
 
     def _check_dataset_config(self, config: Any) -> Dict[str, Any]:
@@ -407,26 +411,27 @@ class PreflightValidator:
         }
 
     def _check_tokens(self, config: Any) -> Dict[str, Any]:
-        """Check for required API tokens"""
+        """Check for required API tokens (resolves from config, .env, and env vars)"""
         checks = {}
 
         # W&B token
         if config.use_wandb:
-            wandb_key = config.wandb_key or os.getenv("WANDB_API_KEY")
+            wandb_key = resolve_wandb_key(config.wandb_key)
             if not wandb_key:
                 self.warnings.append(
-                    "W&B logging enabled but no WANDB_API_KEY found. "
+                    "W&B logging enabled but no API key found. "
+                    "Set WANDB_API_KEY in .env or provide wandb_key in the request. "
                     "Training will proceed but metrics won't be logged to W&B."
                 )
             checks["wandb"] = bool(wandb_key)
 
         # HF token
         if config.push_to_hub:
-            hf_token = config.hf_token or os.getenv("HF_TOKEN")
+            hf_token = resolve_hf_token(config.hf_token)
             if not hf_token:
                 self.errors.append(
-                    "Push to HuggingFace Hub enabled but no hf_token provided. "
-                    "Provide hf_token in config or set HF_TOKEN environment variable."
+                    "Push to HuggingFace Hub enabled but no token found. "
+                    "Set HF_TOKEN in .env or provide hf_token in the request."
                 )
             checks["huggingface"] = bool(hf_token)
 

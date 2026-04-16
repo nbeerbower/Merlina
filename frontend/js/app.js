@@ -7,6 +7,7 @@ import { GPUManager } from './gpu.js';
 import { ModelManager } from './model.js';
 import { Toast, FormUI, Tooltip, createSparkle } from './ui.js';
 import { Validator, debounce } from './validation.js';
+import { MerlinaAPI } from './api.js';
 
 /**
  * Main Application Class
@@ -69,7 +70,56 @@ class MerlinaApp {
         // Setup keyboard shortcuts
         this.setupKeyboardShortcuts();
 
+        // Check for env-configured secrets
+        this.checkEnvSecrets();
+
         console.log('✨ Merlina initialized successfully!');
+    }
+
+    /**
+     * Check which secrets are configured server-side via .env
+     */
+    async checkEnvSecrets() {
+        try {
+            const secrets = await MerlinaAPI.getEnvSecrets();
+            window.envSecrets = secrets;
+            console.log('🔐 Env secrets status:', secrets);
+
+            // Update HF token field
+            if (secrets.hf_token) {
+                this.markSecretConfigured('hf-token-preload', 'HF_TOKEN configured in server .env');
+                this.markSecretConfigured('hf-token', 'HF_TOKEN configured in server .env');
+            }
+
+            // Update W&B key field
+            if (secrets.wandb_api_key) {
+                this.markSecretConfigured('wandb-key', 'WANDB_API_KEY configured in server .env');
+            }
+        } catch (error) {
+            console.warn('Could not check env secrets:', error);
+        }
+    }
+
+    /**
+     * Mark a secret input field as configured from .env
+     */
+    markSecretConfigured(inputId, message) {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+
+        input.placeholder = message;
+        input.style.borderColor = '#22c55e';
+
+        // Add a hint below the input
+        const hint = document.createElement('small');
+        hint.className = 'env-secret-hint';
+        hint.style.cssText = 'color: #22c55e; font-size: 0.8em; display: block; margin-top: 2px;';
+        hint.textContent = '✓ Using server environment value. Override by entering a value here.';
+
+        // Only add if not already present
+        if (!input.parentElement.querySelector('.env-secret-hint')) {
+            input.parentElement.appendChild(hint);
+        }
     }
 
     /**

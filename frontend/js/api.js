@@ -118,6 +118,11 @@ class MerlinaAPI {
         return this.fetch('/gpu/list');
     }
 
+    // Environment secrets endpoint
+    static async getEnvSecrets() {
+        return this.fetch('/env/secrets');
+    }
+
     // Config management endpoints
     static async saveConfig(name, config, description = '', tags = []) {
         return this.fetch('/configs/save', {
