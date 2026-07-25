@@ -751,12 +751,25 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
 
     except Exception as e:
         logger.error(f"Training failed for job {job_id}: {str(e)}", exc_info=True)
-        job_manager.update_job(job_id, status="failed", error=str(e))
 
-        send_websocket_update(
-            websocket_manager.send_error(
-                job_id=job_id,
-                error=str(e)
-            ),
-            event_loop
-        )
+        # Nothing in this handler may raise: a secondary failure here would
+        # replace the original exception and leave the job stuck in an active
+        # state (the queue's own fallback handler would then also mis-report)
+        try:
+            job_manager.update_job(job_id, status="failed", error=str(e))
+        except Exception as update_error:
+            logger.error(
+                f"Failed to record failure for job {job_id}: {update_error}",
+                exc_info=True
+            )
+
+        try:
+            send_websocket_update(
+                websocket_manager.send_error(
+                    job_id=job_id,
+                    error=str(e)
+                ),
+                event_loop
+            )
+        except Exception as ws_error:
+            logger.debug(f"Could not send failure WebSocket update for job {job_id}: {ws_error}")

@@ -42,6 +42,14 @@ class JobManager:
     Provides CRUD operations and job tracking.
     """
 
+    # Statuses of jobs that are queued or in-flight. The queue itself is
+    # in-memory, so jobs left in these states after a restart are orphaned.
+    ACTIVE_STATUSES = (
+        "started", "queued", "initializing", "loading_model",
+        "loading_dataset", "training", "saving", "saving_stopped",
+        "stopping", "uploading"
+    )
+
     def __init__(self, db_path: str = "./data/jobs.db"):
         """
         Initialize job manager.
@@ -291,6 +299,40 @@ class JobManager:
             logger.debug(f"Updated job {job_id}: {dict(zip([u.split(' = ')[0] for u in updates], params[:-1]))}")
 
         return success
+
+    def fail_interrupted_jobs(
+        self,
+        reason: str = "Interrupted: the server restarted while this job was queued or running"
+    ) -> int:
+        """
+        Mark all jobs left in an active state as failed.
+
+        Call this at server startup: queue state and worker threads do not
+        survive a restart, so any job still marked active in the database is
+        orphaned and would otherwise appear queued/running forever. Training
+        metrics recorded so far are kept.
+
+        Args:
+            reason: Error message to store on the affected jobs
+
+        Returns:
+            Number of jobs that were marked as failed
+        """
+        placeholders = ", ".join("?" for _ in self.ACTIVE_STATUSES)
+
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f"""
+                UPDATE jobs
+                SET status = 'failed', error = ?, updated_at = ?
+                WHERE status IN ({placeholders})
+            """, (reason, datetime.now().isoformat(), *self.ACTIVE_STATUSES))
+            count = cursor.rowcount
+
+        if count:
+            logger.warning(f"Marked {count} interrupted job(s) as failed: {reason}")
+
+        return count
 
     def request_stop(self, job_id: str) -> bool:
         """
