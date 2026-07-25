@@ -8,6 +8,12 @@ sys.path.insert(0, '/home/python/AI/merlina')
 from merlina import TrainingConfig, DatasetConfig, DatasetSource, DatasetFormat
 from pydantic import ValidationError
 
+# Dataset config is now required (no hardcoded default repo)
+TEST_DATASET = {
+    "source": {"source_type": "huggingface", "repo_id": "test/dataset", "split": "train"},
+    "format": {"format_type": "chatml"}
+}
+
 def test_new_settings():
     """Test that all new Priority 1 and Priority 2 settings work"""
 
@@ -18,7 +24,8 @@ def test_new_settings():
     try:
         config = TrainingConfig(
             base_model="meta-llama/Llama-3.2-3B-Instruct",
-            output_name="test-model"
+            output_name="test-model",
+            dataset=TEST_DATASET
         )
         print("✅ Default config created successfully")
         print(f"  - seed: {config.seed}")
@@ -38,6 +45,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="meta-llama/Llama-3.2-3B-Instruct",
             output_name="test-model",
+            dataset=TEST_DATASET,
             seed=12345,
             max_grad_norm=1.0
         )
@@ -56,6 +64,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="meta-llama/Llama-3.2-3B-Instruct",
             output_name="test-model",
+            dataset=TEST_DATASET,
             shuffle_dataset=False,
             weight_decay=0.05,
             lr_scheduler_type="linear",
@@ -84,6 +93,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="test",
             output_name="test",
+            dataset=TEST_DATASET,
             seed=99999
         )
         print("✅ Max seed value (99999) accepted")
@@ -92,6 +102,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="test",
             output_name="test",
+            dataset=TEST_DATASET,
             max_grad_norm=5.0
         )
         print("✅ Max grad norm value (5.0) accepted")
@@ -100,6 +111,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="test",
             output_name="test",
+            dataset=TEST_DATASET,
             weight_decay=0.5
         )
         print("✅ Max weight decay value (0.5) accepted")
@@ -108,6 +120,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="test",
             output_name="test",
+            dataset=TEST_DATASET,
             logging_steps=100
         )
         print("✅ Max logging steps value (100) accepted")
@@ -122,6 +135,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="test",
             output_name="test",
+            dataset=TEST_DATASET,
             seed=100000  # Too high, max is 99999
         )
         print("❌ Should have rejected seed=100000")
@@ -133,6 +147,7 @@ def test_new_settings():
         config = TrainingConfig(
             base_model="test",
             output_name="test",
+            dataset=TEST_DATASET,
             max_grad_norm=6.0  # Too high, max is 5.0
         )
         print("❌ Should have rejected max_grad_norm=6.0")

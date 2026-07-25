@@ -6,11 +6,19 @@ Validates configuration, resources, and dependencies before starting training
 import torch
 import logging
 import os
+import re
 from typing import Dict, List, Tuple, Any, Optional
 from pathlib import Path
 import psutil
 
 logger = logging.getLogger(__name__)
+
+# HuggingFace repo IDs: "name" or "org/name", no whitespace, single slash
+HF_REPO_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)?$")
+
+# Formats accepted by LocalFileLoader (jsonl files use the 'json' format)
+SUPPORTED_DATASET_FORMATS = ("json", "csv", "parquet")
+SUPPORTED_DATASET_EXTENSIONS = (".json", ".jsonl", ".csv", ".parquet", ".pq")
 
 
 def is_local_model_path(model_path: str) -> bool:
@@ -72,12 +80,20 @@ class PreflightValidator:
         self.warnings: List[str] = []
         self.errors: List[str] = []
 
-    def validate_all(self, config: Any) -> Tuple[bool, Dict[str, Any]]:
+    def validate_all(
+        self,
+        config: Any,
+        uploaded_datasets: Optional[Dict[str, Any]] = None
+    ) -> Tuple[bool, Dict[str, Any]]:
         """
         Run all validation checks.
 
         Args:
             config: TrainingConfig instance
+            uploaded_datasets: Mapping of uploaded dataset IDs currently held by
+                the server. Pass this so 'upload' dataset references that no
+                longer resolve (e.g. lost on restart) fail validation instead
+                of failing mid-training.
 
         Returns:
             Tuple of (is_valid, results_dict)
@@ -98,7 +114,7 @@ class PreflightValidator:
             ("VRAM", lambda: self._check_vram(config)),
             ("Disk Space", lambda: self._check_disk_space(config)),
             ("Model Access", lambda: self._check_model_access(config)),
-            ("Dataset Config", lambda: self._check_dataset_config(config)),
+            ("Dataset Config", lambda: self._check_dataset_config(config, uploaded_datasets)),
             ("Training Config", lambda: self._check_training_config(config)),
             ("Tokens", lambda: self._check_tokens(config)),
             ("Dependencies", self._check_dependencies),
@@ -326,23 +342,55 @@ class PreflightValidator:
                 "has_token": bool(config.hf_token or os.getenv("HF_TOKEN"))
             }
 
-    def _check_dataset_config(self, config: Any) -> Dict[str, Any]:
-        """Validate dataset configuration"""
+    def _check_dataset_config(
+        self,
+        config: Any,
+        uploaded_datasets: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """Validate that the dataset configuration actually resolves to a dataset"""
         dataset_source = config.dataset.source
 
         if dataset_source.source_type == "huggingface":
             if not dataset_source.repo_id:
                 self.errors.append("HuggingFace dataset requires repo_id")
+            elif not HF_REPO_ID_PATTERN.match(dataset_source.repo_id.strip()):
+                self.errors.append(
+                    f"Invalid HuggingFace dataset repo_id '{dataset_source.repo_id}' "
+                    "(expected 'name' or 'org/name')"
+                )
 
         elif dataset_source.source_type == "local_file":
             if not dataset_source.file_path:
                 self.errors.append("Local file dataset requires file_path")
-            elif not Path(dataset_source.file_path).exists():
-                self.errors.append(f"Dataset file not found: {dataset_source.file_path}")
+            else:
+                file_path = Path(dataset_source.file_path)
+                if not file_path.exists():
+                    self.errors.append(f"Dataset file not found: {dataset_source.file_path}")
+                elif not file_path.is_file():
+                    self.errors.append(f"Dataset path is not a file: {dataset_source.file_path}")
+
+                if dataset_source.file_format:
+                    if dataset_source.file_format not in SUPPORTED_DATASET_FORMATS:
+                        self.errors.append(
+                            f"Unsupported dataset file_format '{dataset_source.file_format}'. "
+                            f"Supported formats: {', '.join(SUPPORTED_DATASET_FORMATS)}"
+                        )
+                elif file_path.suffix.lower() not in SUPPORTED_DATASET_EXTENSIONS:
+                    self.errors.append(
+                        f"Cannot infer dataset format from extension '{file_path.suffix}'. "
+                        f"Provide file_format ({', '.join(SUPPORTED_DATASET_FORMATS)}) "
+                        f"or use a supported extension ({', '.join(SUPPORTED_DATASET_EXTENSIONS)})"
+                    )
 
         elif dataset_source.source_type == "upload":
             if not dataset_source.dataset_id:
                 self.errors.append("Upload dataset requires dataset_id")
+            elif uploaded_datasets is not None and dataset_source.dataset_id not in uploaded_datasets:
+                self.errors.append(
+                    f"Uploaded dataset '{dataset_source.dataset_id}' not found on the server. "
+                    "Uploads are held in memory and are lost when the server restarts — "
+                    "please re-upload the dataset."
+                )
 
         else:
             self.errors.append(f"Invalid dataset source_type: {dataset_source.source_type}")
@@ -464,15 +512,19 @@ class PreflightValidator:
         }
 
 
-def validate_config(config: Any) -> Tuple[bool, Dict[str, Any]]:
+def validate_config(
+    config: Any,
+    uploaded_datasets: Optional[Dict[str, Any]] = None
+) -> Tuple[bool, Dict[str, Any]]:
     """
     Convenience function to validate a training config.
 
     Args:
         config: TrainingConfig instance
+        uploaded_datasets: Mapping of uploaded dataset IDs currently held by the server
 
     Returns:
         Tuple of (is_valid, results_dict)
     """
     validator = PreflightValidator()
-    return validator.validate_all(config)
+    return validator.validate_all(config, uploaded_datasets=uploaded_datasets)

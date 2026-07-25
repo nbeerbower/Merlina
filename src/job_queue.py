@@ -144,7 +144,15 @@ class JobQueue:
                 except Exception as e:
                     logger.error(f"Job {job_id} execution failed: {e}", exc_info=True)
                     if self.job_manager:
-                        self.job_manager.update_job(job_id, status="failed", error=str(e))
+                        # Recording the failure must not raise, or the original
+                        # error would be masked and the job left in an active state
+                        try:
+                            self.job_manager.update_job(job_id, status="failed", error=str(e))
+                        except Exception as update_error:
+                            logger.error(
+                                f"Failed to record failure for job {job_id}: {update_error}",
+                                exc_info=True
+                            )
                 finally:
                     # Remove from running jobs
                     with self._running_lock:

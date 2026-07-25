@@ -6,6 +6,7 @@ ORPO training for LLMs with a delightful interface
 
 import os
 import gc
+import re
 import torch
 import wandb
 import logging
@@ -17,7 +18,7 @@ from fastapi import FastAPI, HTTPException, BackgroundTasks, WebSocket, WebSocke
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from datasets import load_dataset, Dataset
 from transformers import (
@@ -73,6 +74,13 @@ app.add_middleware(
 # Initialize job manager with persistent storage
 job_manager = JobManager(db_path=settings.database_path)
 
+# The queue and its workers are in-memory, so jobs that were queued or running
+# when the server last stopped can never resume — mark them failed instead of
+# leaving them stuck in an active state forever.
+interrupted_count = job_manager.fail_interrupted_jobs()
+if interrupted_count:
+    logger.warning(f"Marked {interrupted_count} job(s) interrupted by server restart as failed")
+
 # Initialize job queue with configurable concurrency
 job_queue = JobQueue(max_concurrent_jobs=settings.max_concurrent_jobs, job_manager=job_manager)
 
@@ -119,6 +127,25 @@ class JobsProxy:
 
 jobs = JobsProxy()
 
+# Secrets that must never be persisted to disk (job database, saved configs)
+SECRET_CONFIG_FIELDS = ("hf_token", "wandb_key")
+
+
+def redact_secrets(config_dict: dict, drop: bool = False) -> dict:
+    """Return a copy of a config dict with API secrets masked (or removed).
+
+    Use drop=True for saved config presets, which are loaded back into the UI —
+    a masked placeholder there could be resubmitted as a real token.
+    """
+    redacted = dict(config_dict)
+    for field in SECRET_CONFIG_FIELDS:
+        if redacted.get(field):
+            if drop:
+                del redacted[field]
+            else:
+                redacted[field] = "***REDACTED***"
+    return redacted
+
 # Get the directory where this script is located
 SCRIPT_DIR = Path(__file__).parent.resolve()
 
@@ -132,8 +159,17 @@ if not FRONTEND_DIR.exists():
         logger.warning(f"Frontend files not found. Please create a 'frontend' directory with index.html, styles.css, and script.js")
 
 # Pydantic models for dataset configuration
+VALID_DATASET_SOURCE_TYPES = ("huggingface", "local_file", "upload")
+VALID_DATASET_FORMAT_TYPES = ("chatml", "llama3", "mistral", "qwen3", "tokenizer", "custom")
+
+# HuggingFace repo IDs: "name" or "org/name", no whitespace, single slash
+HF_REPO_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)?$")
+
+
 class DatasetSource(BaseModel):
     """Configuration for dataset source"""
+    model_config = ConfigDict(extra="forbid")
+
     source_type: str = Field(..., description="Type of dataset source: huggingface, local_file, upload")
 
     # For HuggingFace datasets
@@ -142,14 +178,56 @@ class DatasetSource(BaseModel):
 
     # For local file datasets
     file_path: Optional[str] = Field(None, description="Path to local dataset file")
-    file_format: Optional[str] = Field(None, description="File format: json, jsonl, csv, parquet")
+    file_format: Optional[str] = Field(None, description="File format: json, csv, parquet")
 
     # For uploaded datasets (handled separately via upload endpoint)
     dataset_id: Optional[str] = Field(None, description="ID of previously uploaded dataset")
 
+    @model_validator(mode="after")
+    def validate_source_fields(self):
+        # Each source type must have its own selector field set, and must not
+        # carry another type's selector — a mismatch means the request would
+        # silently train on something other than what the user intended.
+        required_by_type = {
+            "huggingface": "repo_id",
+            "local_file": "file_path",
+            "upload": "dataset_id",
+        }
+
+        if self.source_type not in required_by_type:
+            raise ValueError(
+                f"Invalid source_type '{self.source_type}'. "
+                f"Must be one of: {', '.join(VALID_DATASET_SOURCE_TYPES)}"
+            )
+
+        required_field = required_by_type[self.source_type]
+        required_value = getattr(self, required_field)
+        if not (required_value and required_value.strip()):
+            raise ValueError(f"source_type '{self.source_type}' requires a non-empty {required_field}")
+
+        conflicting = [
+            field for source_type, field in required_by_type.items()
+            if source_type != self.source_type and getattr(self, field)
+        ]
+        if conflicting:
+            raise ValueError(
+                f"source_type '{self.source_type}' does not use {', '.join(conflicting)} — "
+                "check that source_type matches the fields you set"
+            )
+
+        if self.source_type == "huggingface" and not HF_REPO_ID_PATTERN.match(self.repo_id.strip()):
+            raise ValueError(
+                f"repo_id '{self.repo_id}' is not a valid HuggingFace repository ID "
+                "(expected 'name' or 'org/name')"
+            )
+
+        return self
+
 
 class DatasetFormat(BaseModel):
     """Configuration for dataset formatting"""
+    model_config = ConfigDict(extra="forbid")
+
     format_type: str = Field("chatml", description="Format type: chatml, llama3, mistral, qwen3, tokenizer, custom")
 
     # For custom format
@@ -164,20 +242,29 @@ class DatasetFormat(BaseModel):
         description="Enable thinking mode for Qwen3 format (default: True)"
     )
 
+    @model_validator(mode="after")
+    def validate_format_fields(self):
+        if self.format_type not in VALID_DATASET_FORMAT_TYPES:
+            raise ValueError(
+                f"Invalid format_type '{self.format_type}'. "
+                f"Must be one of: {', '.join(VALID_DATASET_FORMAT_TYPES)}"
+            )
+        if self.format_type == "custom" and not self.custom_templates:
+            raise ValueError("format_type 'custom' requires custom_templates")
+        return self
+
 
 class DatasetConfig(BaseModel):
     """Complete dataset configuration"""
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
     source: DatasetSource = Field(
-        default=DatasetSource(
-            source_type="huggingface",
-            repo_id="schneewolflabs/Athanor-DPO",
-            split="train"
-        ),
-        description="Dataset source configuration"
+        ...,
+        description="Dataset source configuration (must be provided explicitly)"
     )
 
     format: DatasetFormat = Field(
-        default=DatasetFormat(format_type="chatml"),
+        default_factory=lambda: DatasetFormat(format_type="chatml"),
         description="Dataset format configuration"
     )
 
@@ -197,6 +284,8 @@ class DatasetConfig(BaseModel):
 
 # Pydantic models
 class TrainingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Model settings
     base_model: str = Field(
         "meta-llama/Meta-Llama-3-8B-Instruct",
@@ -224,10 +313,10 @@ class TrainingConfig(BaseModel):
     # ORPO specific
     beta: float = Field(0.1, ge=0.01, le=1.0)
 
-    # Dataset configuration
+    # Dataset configuration (required — no default dataset is assumed)
     dataset: DatasetConfig = Field(
-        default_factory=lambda: DatasetConfig(),
-        description="Dataset configuration"
+        ...,
+        description="Dataset configuration (must be provided explicitly)"
     )
 
     # Priority 1 settings (main UI)
@@ -584,7 +673,7 @@ async def validate_training_config(config: TrainingConfig):
     Checks GPU, VRAM, disk space, model access, etc.
     """
     try:
-        is_valid, results = validate_config(config)
+        is_valid, results = validate_config(config, uploaded_datasets=uploaded_datasets)
         return {
             "valid": is_valid,
             "results": results
@@ -605,7 +694,7 @@ async def create_training_job(config: TrainingConfig, priority: Optional[str] = 
         priority: Job priority (low, normal, high) - default: normal
     """
     # Run pre-flight validation
-    is_valid, validation_results = validate_config(config)
+    is_valid, validation_results = validate_config(config, uploaded_datasets=uploaded_datasets)
 
     if not is_valid:
         raise HTTPException(
@@ -625,9 +714,10 @@ async def create_training_job(config: TrainingConfig, priority: Optional[str] = 
     }
     job_priority = priority_map.get(priority.lower(), JobPriority.NORMAL)
 
-    # Create job in database
+    # Create job in database (secrets are masked before persisting; the queue
+    # keeps the full config in memory for the training run itself)
     job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-    job_manager.create_job(job_id, config.model_dump())
+    job_manager.create_job(job_id, redact_secrets(config.model_dump()))
 
     # Import training runner
     from src.training_runner import run_training_sync
@@ -1311,7 +1401,7 @@ async def save_config(request: SaveConfigRequest):
     try:
         filepath = config_manager.save_config(
             name=request.name,
-            config=request.config,
+            config=redact_secrets(request.config, drop=True),
             description=request.description,
             tags=request.tags
         )
