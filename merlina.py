@@ -49,6 +49,7 @@ from src.gpu_utils import get_gpu_manager
 
 # Import configuration
 from config import settings
+from src.env_secrets import resolve_hf_token, resolve_wandb_key, get_configured_secrets
 
 # Setup logging
 logging.basicConfig(level=getattr(logging, settings.log_level.upper()))
@@ -400,13 +401,15 @@ def _old_run_training_deprecated(job_id: str, config: TrainingConfig):
         # Setup accelerator
         accelerator = Accelerator()
         
-        # Login to wandb if configured
-        if config.use_wandb and config.wandb_key:
-            wandb.login(key=config.wandb_key)
-            
-        # Set HF token if provided
-        if config.hf_token:
-            os.environ['HF_TOKEN'] = config.hf_token
+        # Login to wandb if configured (resolve from config, .env, or environment)
+        wandb_key = resolve_wandb_key(config.wandb_key)
+        if config.use_wandb and wandb_key:
+            wandb.login(key=wandb_key)
+
+        # Set HF token (resolve from config, .env, or environment)
+        hf_token = resolve_hf_token(config.hf_token)
+        if hf_token:
+            os.environ['HF_TOKEN'] = hf_token
             
         # Determine dtype and attention
         if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
@@ -473,7 +476,7 @@ def _old_run_training_deprecated(job_id: str, config: TrainingConfig):
             loader = HuggingFaceLoader(
                 repo_id=config.dataset.source.repo_id,
                 split=config.dataset.source.split,
-                token=config.hf_token
+                token=hf_token
             )
         elif config.dataset.source.source_type == "local_file":
             loader = LocalFileLoader(
@@ -592,12 +595,12 @@ def _old_run_training_deprecated(job_id: str, config: TrainingConfig):
             logger.info(f"Pushing to HuggingFace Hub (private={config.hf_hub_private})")
             model_merged.push_to_hub(
                 config.output_name,
-                token=config.hf_token,
+                token=hf_token,
                 private=config.hf_hub_private
             )
             tokenizer.push_to_hub(
                 config.output_name,
-                token=config.hf_token,
+                token=hf_token,
                 private=config.hf_hub_private
             )
             
@@ -936,6 +939,16 @@ async def websocket_endpoint(websocket: WebSocket, job_id: str):
         logger.error(f"WebSocket error for job {job_id}: {e}")
     finally:
         websocket_manager.disconnect(websocket, job_id)
+
+
+@app.get("/env/secrets")
+async def get_env_secrets():
+    """
+    Check which secrets are configured in the server environment (.env file or env vars).
+    Returns boolean flags only - never exposes actual secret values.
+    This lets the frontend know which tokens can be omitted from HTTP requests.
+    """
+    return get_configured_secrets()
 
 
 @app.get("/stats")
@@ -1579,15 +1592,16 @@ async def preload_model_tokenizer(request: ModelPreloadRequest):
         else:
             logger.info(f"Loading tokenizer for {model_name}...")
 
-            # Set HF token if provided
-            if request.hf_token:
-                os.environ["HF_TOKEN"] = request.hf_token
+            # Resolve HF token from request, .env, or environment
+            hf_token = resolve_hf_token(request.hf_token)
+            if hf_token:
+                os.environ["HF_TOKEN"] = hf_token
 
             # Load tokenizer (this will download model files if needed)
             tokenizer = AutoTokenizer.from_pretrained(
                 model_name,
                 trust_remote_code=True,
-                token=request.hf_token
+                token=hf_token
             )
 
             # Cache the tokenizer

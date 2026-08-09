@@ -28,6 +28,7 @@ from dataset_handlers import (
     UploadedDatasetLoader,
     get_formatter
 )
+from src.env_secrets import resolve_hf_token, resolve_wandb_key
 from src.job_manager import JobManager
 from src.websocket_manager import websocket_manager
 from src.preflight_checks import is_local_model_path
@@ -264,9 +265,10 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
         wandb_project = None
 
         if config.use_wandb:
-            # Login to wandb if key provided
-            if config.wandb_key:
-                wandb.login(key=config.wandb_key)
+            # Login to wandb - resolve key from config, .env, or environment
+            wandb_key = resolve_wandb_key(config.wandb_key)
+            if wandb_key:
+                wandb.login(key=wandb_key)
 
             # Generate W&B run name if not provided
             wandb_run_name = config.wandb_run_name
@@ -308,9 +310,10 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                 logger.info(f"W&B run URL: {wandb_url}")
                 job_manager.update_job(job_id, wandb_url=wandb_url)
 
-        # Set HF token if provided
-        if config.hf_token:
-            os.environ['HF_TOKEN'] = config.hf_token
+        # Set HF token - resolve from config, .env, or environment
+        hf_token = resolve_hf_token(config.hf_token)
+        if hf_token:
+            os.environ['HF_TOKEN'] = hf_token
 
         # Determine dtype based on GPU capability
         if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8:
@@ -431,7 +434,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
             loader = HuggingFaceLoader(
                 repo_id=config.dataset.source.repo_id,
                 split=config.dataset.source.split,
-                token=config.hf_token
+                token=hf_token
             )
         elif config.dataset.source.source_type == "local_file":
             loader = LocalFileLoader(
@@ -564,7 +567,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
             if should_upload:
                 try:
                     # Validate HF token is provided
-                    if not config.hf_token:
+                    if not hf_token:
                         logger.warning("⚠️ push_to_hub enabled but no HF token provided - skipping upload")
                         logger.info("💡 Provide HF_TOKEN in .env or via hf_token parameter to enable uploads")
                     else:
@@ -604,7 +607,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                                 # Upload model
                                 model_url = model_merged.push_to_hub(
                                     config.output_name,
-                                    token=config.hf_token,
+                                    token=hf_token,
                                     private=config.hf_hub_private
                                 )
                                 logger.info(f"✅ Merged model uploaded successfully!")
@@ -612,7 +615,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                                 # Upload tokenizer
                                 tokenizer_url = tokenizer.push_to_hub(
                                     config.output_name,
-                                    token=config.hf_token,
+                                    token=hf_token,
                                     private=config.hf_hub_private
                                 )
                                 logger.info(f"✅ Tokenizer uploaded successfully!")
@@ -647,7 +650,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                                 # Upload adapter
                                 adapter_model.push_to_hub(
                                     config.output_name,
-                                    token=config.hf_token,
+                                    token=hf_token,
                                     private=config.hf_hub_private
                                 )
                                 logger.info(f"✅ LoRA adapter uploaded successfully!")
@@ -655,7 +658,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                                 # Upload tokenizer
                                 tokenizer.push_to_hub(
                                     config.output_name,
-                                    token=config.hf_token,
+                                    token=hf_token,
                                     private=config.hf_hub_private
                                 )
                                 logger.info(f"✅ Tokenizer uploaded successfully!")
@@ -689,7 +692,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                             # Upload model
                             model_url = upload_model.push_to_hub(
                                 config.output_name,
-                                token=config.hf_token,
+                                token=hf_token,
                                 private=config.hf_hub_private
                             )
                             logger.info(f"✅ Model uploaded successfully!")
@@ -697,7 +700,7 @@ def run_training_sync(job_id: str, config: Any, job_manager: JobManager, uploade
                             # Upload tokenizer
                             tokenizer_url = tokenizer.push_to_hub(
                                 config.output_name,
-                                token=config.hf_token,
+                                token=hf_token,
                                 private=config.hf_hub_private
                             )
                             logger.info(f"✅ Tokenizer uploaded successfully!")

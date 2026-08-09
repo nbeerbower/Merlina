@@ -56,6 +56,7 @@ pip install -r requirements.txt
 - `preflight_checks.py` - Configuration validation
 - `training_runner.py` - Enhanced training with callbacks
 - `job_queue.py` - Job queue with priority and concurrency control
+- `env_secrets.py` - Secret resolution from request/env/settings
 
 **Dataset Handling Module (dataset_handlers/)**
 
@@ -195,7 +196,26 @@ Jobs are managed through a priority queue system with configurable concurrency:
 - POST /dataset/upload-file - Upload file, returns dataset_id
 - GET /dataset/uploads - List uploaded datasets
 
+**Environment Secrets**
+- GET /env/secrets - Check which API secrets are configured server-side (returns boolean flags, never values)
+
 ## Important Implementation Notes
+
+### Environment Secrets Resolution
+
+API secrets (HF_TOKEN, WANDB_API_KEY) are resolved with this priority:
+1. Value sent in the HTTP request body (e.g., `hf_token` field in TrainingConfig)
+2. Value configured in `.env` file (loaded by Pydantic Settings)
+3. Value from OS environment variable
+
+This is handled by `src/env_secrets.py` which provides:
+- `resolve_hf_token(request_value)` - resolves HuggingFace token
+- `resolve_wandb_key(request_value)` - resolves W&B API key
+- `get_configured_secrets()` - returns boolean flags for which secrets are configured
+
+The frontend calls `GET /env/secrets` on load and shows green indicators on token fields
+when the corresponding secret is configured server-side. Users can still override with a
+value in the UI, which takes highest priority.
 
 ### Tokenizer Format
 
@@ -388,7 +408,8 @@ merlina/
 │   ├── job_manager.py           # Job persistence
 │   ├── websocket_manager.py     # WebSocket manager
 │   ├── preflight_checks.py      # Validation
-│   └── training_runner.py       # Training logic
+│   ├── training_runner.py       # Training logic
+│   └── env_secrets.py           # Secret resolution
 ├── dataset_handlers/             # Dataset pipeline
 │   ├── base.py
 │   ├── loaders.py
